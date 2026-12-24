@@ -5,14 +5,9 @@
 #include "XSUB.h"
 #include "pdl.h"
 #include "pdlcore.h"
+#include "pdl_png.h"
 
 static Core *PDL = NULL;
-
-/* Forward declarations - PDL core passed as parameter */
-SV   *pdl_rpng(char *filename, Core *PDL_core);
-void  pdl_wpng(pdl *p, char *filename, Core *PDL_core);
-SV   *pdl_rpnga(char *filename, Core *PDL_core);
-SV   *pdl_png_encode(pdl *p, int bgr, int alpha, int level, Core *PDL_core);
 
 MODULE = PDL::IO::PNG   PACKAGE = PDL::IO::PNG
 
@@ -20,9 +15,6 @@ PROTOTYPES: DISABLE
 
 BOOT:
    perl_require_pv("PDL/Core.pm");
-#ifndef aTHX_
-#define aTHX_
-#endif
    if (SvTRUE(ERRSV)) Perl_croak(aTHX_ "%s", SvPV_nolen(ERRSV));
    {
      SV *CoreSV = perl_get_sv("PDL::SHARE", FALSE);
@@ -35,44 +27,40 @@ BOOT:
        Perl_croak(aTHX_ "PDL::IO::PNG needs to be recompiled against the newly installed PDL");
    }
 
-SV *
+pdl *
 rpng(filename)
     char *filename
   CODE:
-    RETVAL = pdl_rpng(filename, PDL);
+    PDL->barf_if_error(pdl_png_read(PDL, "rpng", filename, 3, &RETVAL));
+  OUTPUT:
+    RETVAL
+
+pdl *
+rpnga(filename)
+    char *filename
+  CODE:
+    PDL->barf_if_error(pdl_png_read(PDL, "rpnga", filename, 4, &RETVAL));
   OUTPUT:
     RETVAL
 
 void
-wpng(pdl_sv, filename)
-    SV   *pdl_sv
-    char *filename
-  PREINIT:
-    pdl *p;
-  CODE:
-    p = PDL->SvPDLV(pdl_sv);
-    if (!p) croak("wpng: failed to get PDL from argument");
-    pdl_wpng(p, filename, PDL);
-
-SV *
-rpnga(filename)
+wpng(img, filename)
+    pdl  *img
     char *filename
   CODE:
-    RETVAL = pdl_rpnga(filename, PDL);
-  OUTPUT:
-    RETVAL
+    PDL->barf_if_error(pdl_png_write(PDL, img, filename));
 
 SV *
-_png_encode(pdl_sv, bgr, alpha, level)
-    SV  *pdl_sv
+_png_encode(img, bgr, alpha, level)
+    pdl *img
     int  bgr
     int  alpha
     int  level
-  PREINIT:
-    pdl *p;
   CODE:
-    p = PDL->SvPDLV(pdl_sv);
-    if (!p) croak("png_encode: failed to get PDL from argument");
-    RETVAL = pdl_png_encode(p, bgr, alpha, level, PDL);
+    /* mortal until it is returned, so that barf does not leak it */
+    RETVAL = sv_2mortal(newSVpvn("", 0));
+    if (img->nvals > 0) SvGROW(RETVAL, (STRLEN)img->nvals / 4 + 4096);
+    PDL->barf_if_error(pdl_png_encode(PDL, img, bgr, alpha, level, RETVAL));
+    SvREFCNT_inc_simple_void(RETVAL);
   OUTPUT:
     RETVAL

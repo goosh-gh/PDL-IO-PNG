@@ -27,6 +27,7 @@ WriteMakefile(
     AUTHOR        => 'goosh-gh',
     LICENSE       => 'perl',
 
+    TYPEMAPS => [&PDL_TYPEMAP],
     INC     => "$pdl_inc $png_cflags",
     LIBS    => [$png_libs],
 
@@ -34,6 +35,7 @@ WriteMakefile(
     C       => ['pdl_png.c'],
     XS      => {'PNG.xs' => 'PNG.c'},
     OBJECT  => 'PNG$(OBJ_EXT) pdl_png$(OBJ_EXT)',
+    H       => ['pdl_png.h'],
 
     # PDL requires this for pdlcore.h
     DEFINE  => '',

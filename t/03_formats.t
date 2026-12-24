@@ -90,14 +90,16 @@ for my $case ([0,1], [0,2], [0,4], [0,8], [0,16], [2,8], [2,16],
 
             my $name = "colour type $ct, $depth bit"
                      . ($trns ? ', tRNS' : '') . ($adam7 ? ', Adam7' : '');
-            # 16-bit files are read as their high byte
-            my $exp = $depth == 16 ? ($want / 256)->floor / 255 : $want / $full;
+            my $exp = $want / $full;
             for ([rpng => \&rpng, 3], [rpnga => \&rpnga, 4]) {
                 my ($fn, $code, $nc) = @$_;
                 my $got = $code->($file);
                 my $ok = is_deeply([$got->dims], [$nc, $W, $H], "$fn: $name: dims");
                 my $d = $ok ? ($got - $exp->slice('0:' . ($nc - 1)))->abs->max->sclr : 'n/a';
                 ok($ok && $d < 1e-6, "$fn: $name: pixels") or diag "largest difference: $d";
+                # float keeps all 65536 levels
+                ok($ok && all(($got * 65535 + 0.5)->long == $exp->slice('0:' . ($nc - 1)) * 65535),
+                   "$fn: $name: 16-bit samples") if $depth == 16;
             }
         }
     }
