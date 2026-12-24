@@ -97,6 +97,14 @@ for my $case ([0,1], [0,2], [0,4], [0,8], [0,16], [2,8], [2,16],
                 my $ok = is_deeply([$got->dims], [$nc, $W, $H], "$fn: $name: dims");
                 my $d = $ok ? ($got - $exp->slice('0:' . ($nc - 1)))->abs->max->sclr : 'n/a';
                 ok($ok && $d < 1e-6, "$fn: $name: pixels") or diag "largest difference: $d";
+                # byte and ushort: the same image on the scale of the type
+                for (['byte', byte, 255], ['ushort', ushort, 65535]) {
+                    my ($tn, $type, $m) = @$_;
+                    my $i = $code->($file, type => $type);
+                    my $w = ($exp->slice('0:' . ($nc - 1)) * $m + 0.5)->floor;
+                    ok($i->type == $type && join(',', $i->dims) eq "$nc,$W,$H" && all($i == $w),
+                       "$fn: $name: type => $tn");
+                }
                 # float keeps all 65536 levels
                 ok($ok && all(($got * 65535 + 0.5)->long == $exp->slice('0:' . ($nc - 1)) * 65535),
                    "$fn: $name: 16-bit samples") if $depth == 16;

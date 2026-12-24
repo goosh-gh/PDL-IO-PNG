@@ -49,8 +49,14 @@ static void png_warn_fn(png_structp png, png_const_charp msg) {
 /* Reading                                                             */
 /* ------------------------------------------------------------------ */
 
-/* Decode into io->buf, nc (3 or 4) channels of *depth (8 or 16) bits */
-static int read_body(PngIO *io, int nc, png_uint_32 *W, png_uint_32 *H, int *depth) {
+static int little_endian(void) {
+    const unsigned short one = 1;
+    return *(const unsigned char *)&one;
+}
+
+/* Read the header and choose the transforms: nc (3 or 4) channels, and
+   *depth bits: want (8 or 16), or if want is 0 what the file has */
+static int read_header(PngIO *io, int nc, int want, png_uint_32 *W, png_uint_32 *H, int *depth) {
     if (setjmp(io->jmpbuf)) return 0;
 
     png_init_io(io->png, io->fp);
@@ -60,40 +66,91 @@ static int read_body(PngIO *io, int nc, png_uint_32 *W, png_uint_32 *H, int *dep
 
     /* palette -> RGB, grey of 1/2/4 bits -> 8 bits, tRNS -> alpha */
     png_set_expand(io->png);
+    if (want == 16)
+        png_set_expand_16(io->png);       /* v -> v * 257 */
+    else if (want == 8)
+        png_set_scale_16(io->png);        /* v -> v / 257, rounded */
     png_set_gray_to_rgb(io->png);
     if (nc == 3)
         png_set_strip_alpha(io->png);     /* also drops the alpha made from tRNS */
     else
         png_set_add_alpha(io->png, 0xffff, PNG_FILLER_AFTER);  /* only if there is none */
+    if (little_endian())
+        png_set_swap(io->png);            /* only acts on 16 bits */
     (void)png_set_interlace_handling(io->png);
     png_read_update_info(io->png, io->info);
 
     *depth = png_get_bit_depth(io->png, io->info);
-    size_t rowbytes = png_get_rowbytes(io->png, io->info);
-    if ((*depth != 8 && *depth != 16)
-        || rowbytes != (size_t)*W * nc * (*depth / 8))
+    if ((*depth != 8 && *depth != 16) || (want && *depth != want)
+        || png_get_rowbytes(io->png, io->info) != (size_t)*W * nc * (*depth / 8))
         png_error(io->png, "unexpected row size");
-    if (rowbytes > (size_t)-1 / *H)
-        png_error(io->png, "image too large");
+    return 1;
+}
 
-    io->buf  = (unsigned char *)malloc(rowbytes * *H);
-    io->rows = (png_bytep *)malloc(*H * sizeof(png_bytep));
-    if (!io->buf || !io->rows)
-        png_error(io->png, "out of memory");
-    for (png_uint_32 y = 0; y < *H; y++)
-        io->rows[y] = io->buf + (size_t)y * rowbytes;
+/* Decode the image into dst */
+static int read_pixels(PngIO *io, unsigned char *dst) {
+    if (setjmp(io->jmpbuf)) return 0;
+
+    size_t      rowbytes = png_get_rowbytes(io->png, io->info);
+    png_uint_32 H = png_get_image_height(io->png, io->info);
+    io->rows = (png_bytep *)malloc(H * sizeof(png_bytep));
+    if (!io->rows) png_error(io->png, "out of memory");
+    for (png_uint_32 y = 0; y < H; y++)
+        io->rows[y] = dst + (size_t)y * rowbytes;
     png_read_image(io->png, io->rows);
     return 1;
 }
 
-pdl_error pdl_png_read(Core *PDL, const char *fn, const char *filename, int nc, pdl **out) {
+/* Outside the functions that call setjmp: gcc keeps the variables of those
+   in memory, which slows the loops. */
+static void byte_to_float(PDL_Float *f, const PDL_Byte *b, size_t n) {
+    for (size_t i = 0; i < n; i++) f[i] = b[i] * (1.0f / 255.0f);
+}
+static void ushort_to_float(PDL_Float *f, const PDL_Ushort *b, size_t n) {
+    for (size_t i = 0; i < n; i++) f[i] = b[i] * (1.0f / 65535.0f);
+}
+
+/* The part of pdl_png_read between opening and closing; *out is set as soon
+   as the ndarray exists, and the caller destroys it on error */
+static pdl_error read_open(Core *PDL, const char *fn, PngIO *io, int nc, int type, pdl **out) {
     pdl_error   PDL_err = {0, NULL, 0};
-    PngIO       io;
     png_uint_32 W = 0, H = 0;
     int         depth = 0;
-    pdl        *p;
+
+    if (!read_header(io, nc, type == PDL_B ? 8 : type == PDL_US ? 16 : 0, &W, &H, &depth))
+        return PDL->make_error(PDL_EUSERERROR, "%s: libpng error: %s", fn, io->msg);
+
+    PDL_Indx dims[3] = {nc, W, H};
+    pdl *p = *out = PDL->pdlnew();
+    if (!p) return PDL->make_error(PDL_EUSERERROR, "%s: pdlnew failed", fn);
+    p->datatype = type;
+    PDL_RETERROR(PDL_err, PDL->setdims(p, dims, 3));
+    PDL_RETERROR(PDL_err, PDL->allocdata(p));
+
+    /* byte and ushort are decoded in place; float needs a buffer */
+    unsigned char *dst = (unsigned char *)p->data;
+    if (type == PDL_F) {
+        dst = io->buf = (unsigned char *)malloc((size_t)p->nvals * (depth / 8));
+        if (!dst) return PDL->make_error(PDL_EUSERERROR, "%s: out of memory", fn);
+    }
+    if (!read_pixels(io, dst))
+        return PDL->make_error(PDL_EUSERERROR, "%s: libpng error: %s", fn, io->msg);
+    if (type == PDL_F) {
+        if (depth == 8)
+            byte_to_float((PDL_Float *)p->data, (PDL_Byte *)dst, (size_t)p->nvals);
+        else
+            ushort_to_float((PDL_Float *)p->data, (PDL_Ushort *)dst, (size_t)p->nvals);
+    }
+    return PDL_err;
+}
+
+pdl_error pdl_png_read(Core *PDL, const char *fn, const char *filename, int nc, int type, pdl **out) {
+    pdl_error PDL_err = {0, NULL, 0};
+    PngIO     io;
 
     *out = NULL;
+    if (type != PDL_F && type != PDL_B && type != PDL_US)
+        return PDL->make_error(PDL_EUSERERROR, "%s: type must be float, byte or ushort", fn);
     memset(&io, 0, sizeof io);
     io.fp = fopen(filename, "rb");
     if (!io.fp)
@@ -104,39 +161,13 @@ pdl_error pdl_png_read(Core *PDL, const char *fn, const char *filename, int nc, 
     if (io.png) io.info = png_create_info_struct(io.png);
     if (!io.info)
         PDL_err = PDL->make_error(PDL_EUSERERROR, "%s: cannot set up libpng", fn);
-    else if (!read_body(&io, nc, &W, &H, &depth))
-        PDL_err = PDL->make_error(PDL_EUSERERROR, "%s: libpng error: %s", fn, io.msg);
+    else
+        PDL_err = read_open(PDL, fn, &io, nc, type, out);
     png_destroy_read_struct(&io.png, &io.info, NULL);
     free(io.rows);
-    fclose(io.fp);
-    if (PDL_err.error) { free(io.buf); return PDL_err; }
-
-    p = PDL->pdlnew();
-    if (!p) {
-        free(io.buf);
-        return PDL->make_error(PDL_EUSERERROR, "%s: pdlnew failed", fn);
-    }
-    PDL_Indx dims[3] = {nc, W, H};
-    p->datatype = PDL_F;
-    PDL_err = PDL->setdims(p, dims, 3);
-    if (!PDL_err.error) PDL_err = PDL->allocdata(p);
-    if (PDL_err.error) {
-        free(io.buf);
-        PDL->destroy(p);
-        return PDL_err;
-    }
-
-    PDL_Float *f = (PDL_Float *)p->data;
-    PDL_Indx   n = p->nvals;
-    const unsigned char *b = io.buf;
-    if (depth == 8)
-        for (PDL_Indx i = 0; i < n; i++)
-            f[i] = b[i] * (1.0f / 255.0f);
-    else                                  /* 16 bits, high byte first */
-        for (PDL_Indx i = 0; i < n; i++)
-            f[i] = (float)(b[2 * i] << 8 | b[2 * i + 1]) * (1.0f / 65535.0f);
     free(io.buf);
-    *out = p;
+    fclose(io.fp);
+    if (PDL_err.error && *out) { PDL->destroy(*out); *out = NULL; }
     return PDL_err;
 }
 
@@ -144,63 +175,117 @@ pdl_error pdl_png_read(Core *PDL, const char *fn, const char *filename, int nc, 
 /* Writing                                                             */
 /* ------------------------------------------------------------------ */
 
-/* 0..1 -> 0..255, clamped, NaN -> 0. Not inside write_body: gcc keeps the
-   variables of a function that calls setjmp in memory, which slows the loop. */
-static void float_to_byte(unsigned char *b, const PDL_Float *src, size_t n) {
+/* 0..1 -> 0..255 or 0..65535, clamped, NaN -> 0 */
+static void float_to_byte(PDL_Byte *b, const PDL_Float *src, size_t n) {
     for (size_t i = 0; i < n; i++) {
         float v = src[i] * 255.0f + 0.5f;
         v = v > 0.0f   ? v : 0.0f;
         v = v < 255.0f ? v : 255.0f;
-        b[i] = (unsigned char)v;
+        b[i] = (PDL_Byte)v;
+    }
+}
+static void float_to_ushort(PDL_Ushort *b, const PDL_Float *src, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        double v = src[i] * 65535.0 + 0.5;    /* float would round 65534.5 up */
+        v = v > 0.0     ? v : 0.0;
+        v = v < 65535.0 ? v : 65535.0;
+        b[i] = (PDL_Ushort)v;
     }
 }
 
-/* io->buf holds 8-bit RGB */
-static int write_body(PngIO *io, png_uint_32 W, png_uint_32 H) {
+typedef struct {
+    const unsigned char *data;    /* depth 16: in the order of the machine */
+    int                  C, depth;
+    png_uint_32          W, H;
+} PngImage;
+
+/* Write an image; where to is set by the caller (png_init_io, png_set_write_fn) */
+static int write_body(PngIO *io, const PngImage *im, const PngWriteOpt *opt) {
     if (setjmp(io->jmpbuf)) return 0;
 
-    png_init_io(io->png, io->fp);
-    png_set_IHDR(io->png, io->info, W, H, 8, PNG_COLOR_TYPE_RGB, PNG_INTERLACE_NONE,
+    int    drop = im->C == 4 && !opt->alpha;
+    size_t rowbytes = (size_t)im->W * im->C * (im->depth / 8);
+
+    png_set_IHDR(io->png, io->info, im->W, im->H, im->depth,
+                 im->C == 4 && !drop ? PNG_COLOR_TYPE_RGB_ALPHA : PNG_COLOR_TYPE_RGB,
+                 PNG_INTERLACE_NONE,
                  PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
-    png_set_compression_level(io->png, 1);
-    png_set_filter(io->png, 0, PNG_FILTER_NONE);
+    png_set_compression_level(io->png, opt->level);
+    png_set_filter(io->png, 0, opt->filter);
     png_write_info(io->png, io->info);
-    for (png_uint_32 y = 0; y < H; y++)
-        png_write_row(io->png, io->buf + (size_t)y * W * 3);
+
+    /* transforms: set after png_write_info (filler uses the IHDR color type) */
+    if (opt->bgr)
+        png_set_bgr(io->png);
+    if (drop)
+        png_set_filler(io->png, 0, PNG_FILLER_AFTER);
+    if (im->depth == 16 && little_endian())
+        png_set_swap(io->png);
+
+    /* libpng copies each row before transforming; the input is not modified */
+    for (png_uint_32 y = 0; y < im->H; y++)
+        png_write_row(io->png, im->data + (size_t)y * rowbytes);
     png_write_end(io->png, NULL);
     return 1;
 }
 
-pdl_error pdl_png_write(Core *PDL, pdl *p, const char *filename) {
+/* Dims and options that both writers check; fn is the name used in messages */
+static pdl_error check_image(Core *PDL, const char *fn, pdl *p, const PngWriteOpt *opt) {
     pdl_error PDL_err = {0, NULL, 0};
-    PngIO     io;
-    pdl      *pf;
-
     /* the dims of a slice are not known until this is called */
     PDL_RETERROR(PDL_err, PDL->make_physdims(p));
     if (p->ndims != 3)
         return PDL->make_error(PDL_EUSERERROR,
-            "wpng: input must have 3 dims (3, W, H), got %d", (int)p->ndims);
+            "%s: input must have 3 dims (C, W, H), got %d", fn, (int)p->ndims);
+    if (p->dims[1] < 1 || p->dims[2] < 1
+        || p->dims[1] > PNG_UINT_31_MAX || p->dims[2] > PNG_UINT_31_MAX)
+        return PDL->make_error(PDL_EUSERERROR, "%s: cannot write an image of %ldx%ld",
+                               fn, (long)p->dims[1], (long)p->dims[2]);
+    if (opt->level < 0 || opt->level > 9)
+        return PDL->make_error(PDL_EUSERERROR, "%s: level must be 0..9, got %d", fn, opt->level);
+    return PDL_err;
+}
+
+/* the names are in @FILTER in PNG.pm, in this order */
+int pdl_png_filter(int i) {
+    static const int f[] = {PNG_FILTER_NONE, PNG_FILTER_SUB, PNG_FILTER_UP,
+                            PNG_FILTER_AVG, PNG_FILTER_PAETH, PNG_ALL_FILTERS};
+    return i >= 0 && i < (int)(sizeof f / sizeof f[0]) ? f[i] : PNG_FILTER_NONE;
+}
+
+pdl_error pdl_png_write(Core *PDL, pdl *p, const char *filename, int depth, const PngWriteOpt *opt) {
+    pdl_error PDL_err = {0, NULL, 0};
+    PngIO     io;
+    PngImage  im;
+    pdl      *q = p;      /* p, or p as float */
+
+    PDL_RETERROR(PDL_err, check_image(PDL, "wpng", p, opt));
     if (p->dims[0] != 3)
         return PDL->make_error(PDL_EUSERERROR,
             "wpng: dim(0) must be 3 (C), got %ld", (long)p->dims[0]);
-    if (p->dims[1] < 1 || p->dims[2] < 1
-        || p->dims[1] > PNG_UINT_31_MAX || p->dims[2] > PNG_UINT_31_MAX)
-        return PDL->make_error(PDL_EUSERERROR,
-            "wpng: cannot write an image of %ldx%ld", (long)p->dims[1], (long)p->dims[2]);
 
-    pf = PDL->get_convertedpdl(p, PDL_F);
-    if (!pf) return PDL->make_error(PDL_EUSERERROR, "wpng: type conversion failed");
-    PDL_err = PDL->make_physical(pf);
+    int asis = p->datatype == PDL_B || p->datatype == PDL_US;
+    if (!asis) {
+        q = PDL->get_convertedpdl(p, PDL_F);
+        if (!q) return PDL->make_error(PDL_EUSERERROR, "wpng: type conversion failed");
+    }
+    PDL_err = PDL->make_physical(q);
 
     memset(&io, 0, sizeof io);
-    if (!PDL_err.error) {
-        io.buf = (unsigned char *)malloc((size_t)pf->nvals);
+    im.C = 3; im.depth = depth;
+    im.W = (png_uint_32)p->dims[1]; im.H = (png_uint_32)p->dims[2];
+    im.data = (const unsigned char *)q->data;
+    if (!PDL_err.error && !asis) {
+        size_t n = (size_t)q->nvals;
+        im.data = io.buf = (unsigned char *)malloc(n * (depth / 8));
         if (!io.buf)
             PDL_err = PDL->make_error(PDL_EUSERERROR, "wpng: out of memory");
+        else if (depth == 8)
+            float_to_byte((PDL_Byte *)io.buf, (PDL_Float *)q->data, n);
+        else
+            float_to_ushort((PDL_Ushort *)io.buf, (PDL_Float *)q->data, n);
     }
     if (!PDL_err.error) {
-        float_to_byte(io.buf, (PDL_Float *)pf->data, (size_t)pf->nvals);
         io.fp = fopen(filename, "wb");
         if (!io.fp)
             PDL_err = PDL->make_error(PDL_EUSERERROR, "wpng: cannot open '%s': %s",
@@ -209,9 +294,10 @@ pdl_error pdl_png_write(Core *PDL, pdl *p, const char *filename) {
     if (io.fp) {
         io.png = png_create_write_struct(PNG_LIBPNG_VER_STRING, &io, png_error_fn, png_warn_fn);
         if (io.png) io.info = png_create_info_struct(io.png);
+        if (io.info) png_init_io(io.png, io.fp);
         if (!io.info)
             PDL_err = PDL->make_error(PDL_EUSERERROR, "wpng: cannot set up libpng");
-        else if (!write_body(&io, (png_uint_32)pf->dims[1], (png_uint_32)pf->dims[2]))
+        else if (!write_body(&io, &im, opt))
             PDL_err = PDL->make_error(PDL_EUSERERROR, "wpng: libpng error: %s", io.msg);
         png_destroy_write_struct(&io.png, &io.info);
         /* a full disk may show up only when the last buffer is flushed */
@@ -220,16 +306,11 @@ pdl_error pdl_png_write(Core *PDL, pdl *p, const char *filename) {
                                       filename, strerror(errno));
     }
     free(io.buf);
-    if (pf != p) PDL->destroy(pf);
+    if (q != p) PDL->destroy(q);
     return PDL_err;
 }
 
-/* ------------------------------------------------------------------ */
-/* png_encode - byte [C, W, H] (C = 3 or 4) -> PNG bytes in a Perl SV */
-/*   bgr   : input order is B,G,R(,A)  (png_set_bgr)                  */
-/*   alpha : for C=4, 1 = write RGBA, 0 = drop 4th byte, write RGB    */
-/*   level : zlib compression level 0..9                              */
-/* ------------------------------------------------------------------ */
+/* png_encode: the bytes go to a Perl SV */
 static void png_mem_write_fn(png_structp png, png_bytep data, png_size_t len) {
     dTHX;
     sv_catpvn((SV *)png_get_io_ptr(png), (const char *)data, (STRLEN)len);
@@ -239,66 +320,33 @@ static void png_mem_flush_fn(png_structp png) {
     (void)png;
 }
 
-static int encode_body(PngIO *io, SV *out, const pdl *p, int bgr, int alpha, int level) {
-    if (setjmp(io->jmpbuf)) return 0;
-
-    int         C = (int)p->dims[0];
-    png_uint_32 W = (png_uint_32)p->dims[1], H = (png_uint_32)p->dims[2];
-    const unsigned char *src = (const unsigned char *)p->data;
-
-    png_set_write_fn(io->png, out, png_mem_write_fn, png_mem_flush_fn);
-    png_set_IHDR(io->png, io->info, W, H, 8,
-                 (C == 4 && alpha) ? PNG_COLOR_TYPE_RGB_ALPHA : PNG_COLOR_TYPE_RGB,
-                 PNG_INTERLACE_NONE,
-                 PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
-    png_set_compression_level(io->png, level);
-    png_set_filter(io->png, 0, PNG_FILTER_NONE);
-    png_write_info(io->png, io->info);
-
-    /* transforms: set after png_write_info (filler uses the IHDR color type) */
-    if (bgr)
-        png_set_bgr(io->png);
-    if (C == 4 && !alpha)
-        png_set_filler(io->png, 0, PNG_FILLER_AFTER);
-
-    /* libpng copies each row before transforming; the input is not modified */
-    for (png_uint_32 y = 0; y < H; y++)
-        png_write_row(io->png, src + (size_t)y * W * C);
-    png_write_end(io->png, NULL);
-    return 1;
-}
-
-pdl_error pdl_png_encode(Core *PDL, pdl *p, int bgr, int alpha, int level, SV *out) {
+pdl_error pdl_png_encode(Core *PDL, pdl *p, const PngWriteOpt *opt, SV *out) {
     pdl_error PDL_err = {0, NULL, 0};
     PngIO     io;
+    PngImage  im;
 
-    PDL_RETERROR(PDL_err, PDL->make_physdims(p));
-    if (p->datatype != PDL_B)
-        return PDL->make_error(PDL_EUSERERROR, "png_encode: input must be of type byte");
-    if (p->ndims != 3)
-        return PDL->make_error(PDL_EUSERERROR,
-            "png_encode: input must have 3 dims (C, W, H), got %d", (int)p->ndims);
+    PDL_RETERROR(PDL_err, check_image(PDL, "png_encode", p, opt));
+    if (p->datatype != PDL_B && p->datatype != PDL_US)
+        return PDL->make_error(PDL_EUSERERROR, "png_encode: input must be of type byte or ushort");
     if (p->dims[0] != 3 && p->dims[0] != 4)
         return PDL->make_error(PDL_EUSERERROR,
             "png_encode: dim(0) must be 3 or 4 (C), got %ld", (long)p->dims[0]);
-    if (p->dims[1] < 1 || p->dims[2] < 1
-        || p->dims[1] > PNG_UINT_31_MAX || p->dims[2] > PNG_UINT_31_MAX)
-        return PDL->make_error(PDL_EUSERERROR,
-            "png_encode: cannot write an image of %ldx%ld", (long)p->dims[1], (long)p->dims[2]);
-    if (level < 0 || level > 9)
-        return PDL->make_error(PDL_EUSERERROR, "png_encode: level must be 0..9, got %d", level);
-    if (alpha && p->dims[0] != 4)
+    if (opt->alpha && p->dims[0] != 4)
         return PDL->make_error(PDL_EUSERERROR,
             "png_encode: alpha => 1 needs 4 channels, got %ld", (long)p->dims[0]);
 
     PDL_RETERROR(PDL_err, PDL->make_physical(p));   /* slices etc. -> contiguous data */
+    im.data = (const unsigned char *)p->data;
+    im.C = (int)p->dims[0]; im.depth = p->datatype == PDL_US ? 16 : 8;
+    im.W = (png_uint_32)p->dims[1]; im.H = (png_uint_32)p->dims[2];
 
     memset(&io, 0, sizeof io);
     io.png = png_create_write_struct(PNG_LIBPNG_VER_STRING, &io, png_error_fn, png_warn_fn);
     if (io.png) io.info = png_create_info_struct(io.png);
+    if (io.info) png_set_write_fn(io.png, out, png_mem_write_fn, png_mem_flush_fn);
     if (!io.info)
         PDL_err = PDL->make_error(PDL_EUSERERROR, "png_encode: cannot set up libpng");
-    else if (!encode_body(&io, out, p, bgr, alpha, level))
+    else if (!write_body(&io, &im, opt))
         PDL_err = PDL->make_error(PDL_EUSERERROR, "png_encode: libpng error: %s", io.msg);
     png_destroy_write_struct(&io.png, &io.info);
     return PDL_err;

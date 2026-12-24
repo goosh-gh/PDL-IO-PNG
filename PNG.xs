@@ -28,39 +28,44 @@ BOOT:
    }
 
 pdl *
-rpng(filename)
+_read(name, filename, nc, type)
+    char *name
     char *filename
+    int   nc
+    int   type
   CODE:
-    PDL->barf_if_error(pdl_png_read(PDL, "rpng", filename, 3, &RETVAL));
-  OUTPUT:
-    RETVAL
-
-pdl *
-rpnga(filename)
-    char *filename
-  CODE:
-    PDL->barf_if_error(pdl_png_read(PDL, "rpnga", filename, 4, &RETVAL));
+    PDL->barf_if_error(pdl_png_read(PDL, name, filename, nc, type, &RETVAL));
   OUTPUT:
     RETVAL
 
 void
-wpng(img, filename)
+_write(img, filename, depth, level, filter)
     pdl  *img
     char *filename
+    int   depth
+    int   level
+    int   filter
+  PREINIT:
+    PngWriteOpt opt;
   CODE:
-    PDL->barf_if_error(pdl_png_write(PDL, img, filename));
+    opt.bgr = 0; opt.alpha = 0; opt.level = level; opt.filter = pdl_png_filter(filter);
+    PDL->barf_if_error(pdl_png_write(PDL, img, filename, depth, &opt));
 
 SV *
-_png_encode(img, bgr, alpha, level)
+_encode(img, bgr, alpha, level, filter)
     pdl *img
     int  bgr
     int  alpha
     int  level
+    int  filter
+  PREINIT:
+    PngWriteOpt opt;
   CODE:
+    opt.bgr = bgr; opt.alpha = alpha; opt.level = level; opt.filter = pdl_png_filter(filter);
     /* mortal until it is returned, so that barf does not leak it */
     RETVAL = sv_2mortal(newSVpvn("", 0));
     if (img->nvals > 0) SvGROW(RETVAL, (STRLEN)img->nvals / 4 + 4096);
-    PDL->barf_if_error(pdl_png_encode(PDL, img, bgr, alpha, level, RETVAL));
+    PDL->barf_if_error(pdl_png_encode(PDL, img, &opt, RETVAL));
     SvREFCNT_inc_simple_void(RETVAL);
   OUTPUT:
     RETVAL

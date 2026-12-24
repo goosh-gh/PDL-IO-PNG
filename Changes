@@ -1,6 +1,14 @@
 Revision history for PDL::IO::PNG
 
-0.02
+0.03
+    - rpng, rpnga: type => byte or ushort
+    - wpng: byte is written as it is (0..255), ushort as 16 bits; before, all
+      types were taken as 0..1. Integer types other than these two are refused
+    - wpng: options depth (16 bits from float), level and filter
+    - png_encode: ushort input (16 bits), option filter
+    - AI_POLICY.md
+
+0.02 (on GitHub only)
     - rpng: fix a heap overflow (crash) on palette, grey and RGB images with
       a tRNS chunk
     - rpng, rpnga: 16-bit images keep all 16 bits (they were cut to 8)
@@ -10,8 +18,7 @@ Revision history for PDL::IO::PNG
     - the documentation gives the dims as they are, [C, W, H]
     - tests of all colour types and bit depths, and of damaged files; the
       speed comparison is now tools/compare_png_io_with_gd.pl
-    - Makefile.PL looks for libpng and stops without a Makefile if it is
-      missing; PDL 2.085 or later
+    - Makefile.PL looks for libpng and dies if it is missing; PDL 2.085 or later
 
 0.01
     - rpng, rpnga, wpng, png_encode (on GitHub only)
