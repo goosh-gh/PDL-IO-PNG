@@ -84,8 +84,7 @@ SV *pdl_rpng(char *filename, Core *PDL) {
         png_set_tRNS_to_alpha(png);
     if (bit_depth == 16)
         png_set_strip_16(png);
-    if (color_type & PNG_COLOR_MASK_ALPHA)
-        png_set_strip_alpha(png);
+    png_set_strip_alpha(png);   /* also drops the alpha made from tRNS */
     if (color_type == PNG_COLOR_TYPE_GRAY ||
         color_type == PNG_COLOR_TYPE_GRAY_ALPHA)
         png_set_gray_to_rgb(png);
