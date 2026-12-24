@@ -84,15 +84,16 @@ for my $f (@files) {
     my $gbyte = $bytes->mv(0, 2)->copy;          # [W,H,3], the layout of PDL::IO::GD
     printf "\n%s (%d x %d, %d kB), median of %d, ms\n", $label, $W, $H, (-s $f) / 1024, $N;
 
-    my @row = (['read, float [3,W,H] 0..1, row 0 at the top', 'PDL::IO::PNG rpng', sub { rpng($f) }]);
+    my @row = (['read; float [3,W,H] 0..1 unless noted', 'PDL::IO::PNG rpng', sub { rpng($f) }]);
+    push @row, ['', 'PDL::IO::PNG rpng, type => byte', sub { rpng($f, type => 'byte') }];
     push @row, ['', 'PDL::IO::GD to_pdl, * 1/255, as [W,H,3]',
                 sub { my $x = PDL::IO::GD->new({ filename => $f })->to_pdl->float; $x *= float(1 / 255); $x }],
                ['', '  the same, copied to [3,W,H]',
                 sub { my $x = PDL::IO::GD->new({ filename => $f })->to_pdl->float; $x *= float(1 / 255);
                       $x->mv(2, 0)->copy }],
-               ['read, byte, as the module returns it', 'PDL::IO::GD to_pdl [W,H,3]',
+               ['', 'PDL::IO::GD to_pdl [W,H,3], byte',
                 sub { PDL::IO::GD->new({ filename => $f })->to_pdl->make_physical }],
-               ['', 'PDL::IO::GD to_rpic [3,W,H]',
+               ['', 'PDL::IO::GD to_rpic [3,W,H], byte',
                 sub { PDL::IO::GD->new({ filename => $f })->to_rpic->make_physical }] if $GD;
     push @row, ['', 'PDL::IO::Pic rpic [3,W,H]', sub { PDL::IO::Pic::rpic($f) }] if $PIC;
 
@@ -104,7 +105,11 @@ for my $f (@files) {
                 @{ $file->('PDL::IO::PNG wpng (level 1)', sub { wpng($img, $o) }) }];
     push @row, ['encode in memory, from byte [3,W,H]',
                 @{ $mem->('PDL::IO::PNG png_encode (level 1)', sub { png_encode($bytes) }) }],
-               ['', @{ $mem->('PDL::IO::PNG png_encode, level 6', sub { png_encode($bytes, level => 6) }) }];
+               ['', @{ $mem->('PDL::IO::PNG png_encode, level 6', sub { png_encode($bytes, level => 6) }) }],
+               map { my $filter = $_;
+                     ['', @{ $mem->("PDL::IO::PNG png_encode, filter $filter",
+                                    sub { png_encode($bytes, filter => $filter) }) }] }
+                   qw(sub up avg paeth all);
     push @row, ['write or encode, from byte [W,H,3]',
                 @{ $file->('PDL::IO::GD write_true_png_ex, level 1',
                            sub { PDL::IO::GD::write_true_png_ex($gbyte, $o, 1) }) }],
@@ -148,6 +153,9 @@ my $show   = sub {
     printf "  %-52s %s\n", $label, $r;
 };
 $show->('16-bit RGB, 65536 levels: rpng', sub { $levels->(rpng($f{rgb16})) . ' levels' });
+$show->('  wpng of ushort, read again', sub {
+    wpng(rpng($f{rgb16}, type => 'ushort'), "$dir/again.png");
+    $levels->(rpng("$dir/again.png", type => 'ushort')) . ' levels' });
 $show->('  PDL::IO::GD to_pdl', sub { $levels->(PDL::IO::GD->new($f{rgb16})->to_pdl) . ' levels' }) if $GD;
 $show->('RGBA, 256 alpha values: rpnga', sub { $levels->(rpnga($f{rgba})->slice('(3)')) . ' alpha values' });
 $show->('  PDL::IO::GD to_pdl', sub { 'dims [' . join(',', PDL::IO::GD->new($f{rgba})->to_pdl->dims) . ']' }) if $GD;
