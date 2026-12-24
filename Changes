@@ -1,0 +1,17 @@
+Revision history for PDL::IO::PNG
+
+0.02
+    - rpng: fix a heap overflow (crash) on palette, grey and RGB images with
+      a tRNS chunk
+    - rpng, rpnga: 16-bit images keep all 16 bits (they were cut to 8)
+    - wpng: accept slices; report an error when the file cannot be closed
+      (full disk)
+    - images of more than 2**31 samples: sizes are no longer computed in int
+    - the documentation gives the dims as they are, [C, W, H]
+    - tests of all colour types and bit depths, and of damaged files; the
+      speed comparison is now tools/compare_png_io_with_gd.pl
+    - Makefile.PL looks for libpng and stops without a Makefile if it is
+      missing; PDL 2.085 or later
+
+0.01
+    - rpng, rpnga, wpng, png_encode (on GitHub only)

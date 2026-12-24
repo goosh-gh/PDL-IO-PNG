@@ -1,56 +1,57 @@
 # PDL::IO::PNG
 
-Fast PNG image I/O for PDL via libpng — no FreeImage, no GD, no netpbm.
-
-## Synopsis
+Read and write PNG images as PDL ndarrays, by calling libpng directly.
 
 ```perl
 use PDL;
-use PDL::IO::PNG qw(rpng wpng rpnga png_encode);
+use PDL::IO::PNG qw(rpng rpnga wpng png_encode);
 
-# Read PNG → [H, W, 3] float32 ndarray, row=0 at top (upper-origin)
-my $img = rpng('photo.png');
-printf "dims: %s\n", join('x', $img->dims);  # e.g. 3x632x374 (internal [C,W,H])
-
-# Write [H, W, 3] float32 ndarray → PNG
+my $img = rpng('photo.png');           # float [3, W, H], 0..1, row 0 at the top
+my (undef, $W, $H) = $img->dims;
 wpng($img, 'output.png');
 
-# Read RGBA PNG → [H, W, 4] float32 (keeps alpha channel)
-my $rgba = rpnga('drawing.png');
-my $alpha = $rgba->slice("(3),:,:");   # alpha channel [W, H]
-my $mask  = ($alpha > 0.5)->byte;      # binary mask from alpha
+my $rgba  = rpnga('drawing.png');      # float [4, W, H]
+my $alpha = $rgba->slice('(3)');       # [W, H]
+my $mask  = $alpha > 0.5;
+
+my $png = png_encode($bytes);          # byte [3 or 4, W, H] -> PNG in memory
 ```
+
+## Installation
+
+libpng and its headers are needed: `sudo port install libpng` (MacPorts),
+`brew install libpng` (Homebrew), `sudo apt install libpng-dev` (Debian, Ubuntu).
+
+```bash
+perl Makefile.PL
+make
+make test
+make install
+```
+
+## Axes
+
+The dims are `[C, W, H]`: `dim(0)` is the channel, `dim(1)` the width, `dim(2)` the height.
+Row 0 is the top of the image. `rpic` of PDL::IO::Pic has the same dims with row 0 at the
+bottom; `$img->slice(':,:,-1:0')` converts one into the other.
 
 ## Functions
 
-### rpng
+### rpng, rpnga
 
-Read a PNG file → `[C=3, W, H]` float32 ndarray, values 0.0–1.0, row=0 at top.
-All input formats (grey, palette, RGB, RGBA) are normalised to RGB.
+`rpng` returns float `[3, W, H]` (RGB), `rpnga` float `[4, W, H]` (RGBA), values 0..1.
 
-### rpnga
+All colour types and bit depths of the PNG specification are read, interlaced or not: grey
+of 1, 2, 4, 8 and 16 bits, palette, RGB, and grey and RGB with alpha. 16-bit samples keep
+all their 16 bits. `rpng` drops alpha and the transparency of a `tRNS` chunk; `rpnga`
+returns it, or 1 if there is none.
 
-Read a PNG file → `[C=4, W, H]` float32 ndarray, **preserving the alpha channel**.
-Useful when the image encodes shape information in alpha rather than RGB
-(common with macOS drawings where RGB=0,0,0 throughout and only alpha varies).
-
-```perl
-my $img  = rpnga('mask.png');
-my $alpha = $img->slice("(3),:,:");   # [W, H]
-my $fg    = ($alpha > 0.5)->byte;     # foreground mask
-```
-
-> **Tip**: If `rpng` returns all zeros, check with `sips -g all file.png`.
-> `hasAlpha: yes` with RGB=0 means shape data is in the alpha channel — use `rpnga`.
+If `rpng` returns only zeros, the drawing may be in the alpha channel: use `rpnga`.
 
 ### wpng
 
-Write `[C=3, W, H]` float32 PDL ndarray to a PNG file. Values are clamped to 0.0–1.0.
-
-As of v0.03, `wpng` uses **zlib compression level 1** (`PNG_FILTER_NONE`) instead of
-the libpng default (level 6). This reduces write time from ~40 ms to ~5 ms on a
-1100×900 image with no visible quality difference for scientific plots. File size
-increases by roughly 20–30%.
+Writes `[3, W, H]` of any type, values 0..1, as 8-bit RGB. Values outside are clamped and
+NaN is written as 0. The file is written with zlib level 1 and without row filters.
 
 ### png_encode
 
@@ -81,80 +82,37 @@ takes 0.06 ms on macOS and 2.9 ms on Linux):
 | `png_encode($p, bgr => 1, alpha => 0)` (level 1) | 4.0 ms | 7.9 ms |
 | `png_encode($p, bgr => 1, alpha => 0, level => 0)` | 1.9 ms | 4.2 ms |
 
-## Features
+## Compared with PDL::IO::GD
 
-- **Zero-copy read**: `png_read_image()` writes directly into the PDL data buffer
-- **Output format**: `[C, W, H]` float32, values 0.0–1.0, row=0 at top (upper-origin)
-- **Input formats**: grey (1/2/4/8-bit), palette, RGB, RGBA
-- **Single dependency**: only `libpng`
+[PDL::IO::GD](https://metacpan.org/pod/PDL::IO::GD) also reads and writes PNG. It also
+handles JPEG and GIF, and draws. For PNG files the two differ in this:
 
-## Benchmark (1000×1000 RGB PNG, Apple Silicon M-series)
+| | PDL::IO::PNG | PDL::IO::GD 2.103 |
+|---|---|---|
+| C library | libpng | libgd |
+| RGB image | float `[3,W,H]`, 0..1 | byte `[W,H,3]` (`to_pdl`) or `[3,W,H]` with row 0 at the bottom (`to_rpic`) |
+| grey and palette files | converted to RGB | `[W,H]` (palette indices) |
+| 16-bit files | 65536 levels | 256 levels |
+| alpha as an ndarray | `rpnga`, `png_encode` | no |
+| PNG in memory | encoding | encoding and decoding |
 
-### Read (rpng)
+1000 x 1000 RGB, median of 30, ms (Linux x86_64, 2 cores, perl 5.38, PDL 2.106, libpng 1.6.43,
+libgd 2.3.3). "plot" is 19 lines on white, "smooth" a gradient with a little noise:
 
-| Module | Speed | Notes |
-|--------|-------|-------|
-| **PDL::IO::PNG** | **2.5 ms** | libpng direct XS, this module |
-| PDL::IO::Image | 5.3 ms (2.1× slower) | FreeImage via Alien::FreeImage |
-| PDL::IO::Pic (rpic) | 18.9 ms (7.5× slower) | netpbm |
-| Image::PNG::Libpng + manual PDL | 93.3 ms (37× slower) | no native PDL integration |
+| | plot | smooth |
+|---|---|---|
+| read: `rpng` (float) | 7.0 | 23.1 |
+| read: PDL::IO::GD `to_pdl` (byte) | 6.3 | 23.9 |
+| read: PDL::IO::GD `to_pdl`, then float 0..1 | 15.4 | 30.9 |
+| encode in memory: `png_encode`, level 1 | 2.2 | 61.3 |
+| write: PDL::IO::GD `write_true_png_ex`, level 1 | 39.1 | 94.4 |
 
-### Write (wpng, 1100×900, Apple Silicon M-series)
+The smooth image is 2071 kB from `png_encode` and about 1130 kB from PDL::IO::GD, because
+PDL::IO::PNG does not use row filters.
 
-| Compression level | Speed | File size | Notes |
-|------------------|-------|-----------|-------|
-| 6 (libpng default) | ~40 ms | smaller | previous default |
-| **1 + FILTER_NONE** | **~5 ms** | +20–30% | **current default (v0.03+)** |
-
-## Installation
-
-```bash
-# MacPorts
-sudo port install libpng
-perl Makefile.PL && make && make test && make install
-
-# Homebrew
-brew install libpng
-perl Makefile.PL && make && make test && make install
-
-# apt (Ubuntu/Debian)
-sudo apt install libpng-dev
-perl Makefile.PL && make && make test && make install
-```
-
-## Axis convention
-
-PDL stores arrays in column-major order. `rpng()` returns internal dims `[3, W, H]`,
-which in user-facing (row-major) terms is `[H, W, 3]`:
-
-```perl
-my $H = $img->dim(0);   # height (but internally dim(2))
-my $W = $img->dim(1);   # width
-# $img->at(c, w, h)     # internal access
-```
-
-Row=0 is at the **top** of the image (upper-origin, PNG standard), compatible with
-`PDL::Graphics::Cairo`'s `imshow()` default `origin => 'upper'`.
-
-## Scope
-
-PDL::IO::PNG is intentionally **PNG-only**. For other formats:
-
-- JPEG, TIFF, BMP, GIF, WebP → [PDL::IO::Image](https://metacpan.org/pod/PDL::IO::Image) (FreeImage)
-- JPEG, PNG via GD → [PDL::IO::GD](https://metacpan.org/pod/PDL::IO::GD)
-- SVG, PDF output → [PDL::Graphics::Cairo](https://github.com/goosh-gh/PDL-Graphics-Cairo)
-
-## See Also
-
-- [PDL::IO::Image](https://metacpan.org/pod/PDL::IO::Image)
-- [PDL::IO::Pic](https://metacpan.org/pod/PDL::IO::Pic)
-- [Image::PNG::Libpng](https://metacpan.org/pod/Image::PNG::Libpng)
-
-## Author
-
-goosh-gh
+`tools/compare_png_io_with_gd.pl` makes these measurements and the checks of the first table.
 
 ## License
 
-This library is free software; you can redistribute it and/or modify
-it under the same terms as Perl itself.
+Copyright (c) 2026 by goosh_cpan. This is free software; you can redistribute it and/or
+modify it under the same terms as the Perl 5 programming language system itself. See LICENSE.

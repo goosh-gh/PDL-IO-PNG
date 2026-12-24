@@ -6,7 +6,7 @@ use PDL::Core;
 use Exporter 'import';
 use Carp ();
 
-our $VERSION   = '0.01';
+our $VERSION   = '0.02';
 our @EXPORT    = ();
 our @EXPORT_OK = qw(rpng wpng rpnga png_encode);
 
@@ -39,69 +39,47 @@ sub png_encode {
 
 =head1 NAME
 
-PDL::IO::PNG - Fast PNG image I/O for PDL via libpng
+PDL::IO::PNG - read and write PNG images with libpng
 
 =head1 SYNOPSIS
 
     use PDL;
-    use PDL::IO::PNG qw(rpng wpng);
+    use PDL::IO::PNG qw(rpng rpnga wpng png_encode);
 
-    # Read PNG → [H, W, 3] float32 ndarray, row=0 at top (upper-origin)
-    my $img = rpng('photo.png');
-    printf "dims: %s\n", join('x', $img->dims);  # e.g. 480x640x3
-    printf "type: %s\n", $img->type;             # Float
+    my $img = rpng('photo.png');           # float [3, W, H], 0..1, row 0 at the top
+    my (undef, $W, $H) = $img->dims;
+    my $red = $img->slice('(0)');          # [W, H]
 
-    # Write [H, W, 3] float32 ndarray → PNG
     wpng($img, 'output.png');
 
-    # Works directly with PDL::Graphics::Cairo imshow():
-    use PDL::Graphics::Cairo qw(figure);
-    my $fig = figure(width => 800, height => 600);
-    my $ax  = $fig->axes();
-    $ax->imshow($img);    # origin=>'upper' default — correct
-    $fig->tight_layout();
-    $fig->show();
+    my $rgba  = rpnga('drawing.png');      # float [4, W, H]
+    my $alpha = $rgba->slice('(3)');
+
+    my $png = png_encode($bytes);          # byte [3 or 4, W, H] -> PNG in memory
 
 =head1 DESCRIPTION
 
-C<PDL::IO::PNG> provides fast PNG image reading and writing for PDL,
-using C<libpng> directly via XS — no heavy intermediate libraries.
+C<PDL::IO::PNG> reads and writes PNG files by calling C<libpng> directly.
+C<libpng> is the only library it needs.
 
-=head2 Key properties
+Nothing is exported by default.
 
-=over 4
+=head2 Axes
 
-=item * B<Zero-copy read>: C<png_read_image()> writes directly into the
-PDL ndarray data buffer. One memcpy for uint8→float32 conversion, nothing more.
+The dims are C<[C, W, H]>, as in L<PDL::IO::Pic>: C<dim(0)> is the channel
+(R, G, B and, where there is one, alpha), C<dim(1)> the width and C<dim(2)>
+the height. Row 0 is the B<top> of the image, the order in which PNG stores
+the rows. (C<rpic> of L<PDL::IO::Pic> has row 0 at the bottom;
+C<< $img->slice(':,:,-1:0') >> converts one into the other.)
 
-=item * B<Output format>: C<[H, W, 3]> float32 ndarray, values 0.0–1.0,
-B<row=0 at top> (upper-origin, PNG standard). Compatible with
-C<PDL::Graphics::Cairo>'s C<imshow()> default (C<origin =E<gt> 'upper'>).
+    $img->at($c, $x, $y)                   # $y counts from the top
 
-=item * B<Input format>: Reads 1/2/4/8-bit grey, palette, RGB, RGBA PNG files.
-All are normalised to 8-bit RGB float32 on output.
+=head2 Files that can be read
 
-=item * B<Dependency>: Only C<libpng> (C<port install libpng> or C<brew install libpng>).
-No FreeImage, no GD, no netpbm.
-
-=back
-
-=head2 Axis convention
-
-In PDL's internal (column-major) representation the ndarray has
-C<dims = [3, W, H]>. In user-facing (row-major) terms this is
-C<[H, W, 3]>. Use C<$img-E<gt>dim(0)> for H, C<$img-E<gt>dim(1)> for W.
-
-    my $H = $img->dim(0);
-    my $W = $img->dim(1);
-
-=head2 Comparison with alternatives
-
-    Module                          Speed (1000x1000 RGB)    Dependencies
-    PDL::IO::PNG                    ~2.5 ms  <- this         libpng only
-    PDL::IO::Image (FreeImage)      ~5.3 ms  (2.1x slower)  Alien::FreeImage (heavy)
-    PDL::IO::Pic (rpic)             ~18.9 ms (7.5x slower)  netpbm
-    Image::PNG::Libpng + PDL        ~93 ms   (37x slower)   no native PDL integration
+All colour types and bit depths of the PNG specification, interlaced or not:
+grey of 1, 2, 4, 8 and 16 bits, palette, RGB, and grey and RGB with alpha.
+Every one of them becomes RGB (C<rpng>) or RGBA (C<rpnga>). 16-bit samples
+are read with all their 16 bits. Gamma and colour profile chunks are ignored.
 
 =head1 FUNCTIONS
 
@@ -109,45 +87,43 @@ C<[H, W, 3]>. Use C<$img-E<gt>dim(0)> for H, C<$img-E<gt>dim(1)> for W.
 
     my $img = rpng($filename);
 
-Read a PNG file and return a C<[H, W, 3]> float32 PDL ndarray.
-Row=0 is the top of the image (upper-origin, matching PNG standard).
+Read a PNG file into a new float ndarray C<[3, W, H]> with values 0..1. An
+alpha channel, or transparency given by a C<tRNS> chunk, is dropped; the
+colours are not blended with a background.
 
-Dies on error.
-
-=head2 wpng
-
-    wpng($img, $filename);
-
-Write a C<[H, W, 3]> float32 PDL ndarray to a PNG file.
-Values should be in the range 0.0–1.0 (clamped automatically).
-
-Dies on error.
-
-=head1 INSTALLATION
-
-    # MacPorts
-    sudo port install libpng
-    perl Makefile.PL && make && make test && make install
-
-    # Homebrew
-    brew install libpng
-    perl Makefile.PL && make && make test && make install
+Dies if the file cannot be opened, is not a PNG file or is damaged.
 
 =head2 rpnga
 
     my $img = rpnga($filename);
 
-Read a PNG file and return a C<[H, W, 4]> float32 PDL ndarray (RGBA).
-dim(2)=0:R, 1:G, 2:B, 3:A. Useful when the image encodes information
-in the alpha channel (e.g. transparent drawings where RGB=0,0,0 throughout).
+The same with the alpha channel: float C<[4, W, H]>. Alpha is 1 everywhere
+if the file has no transparency. Useful for images that hold their
+information in the alpha channel, such as transparent drawings where RGB is
+0 throughout.
+
+=head2 wpng
+
+    wpng($img, $filename);
+
+Write an ndarray C<[3, W, H]> to an 8-bit RGB file. The input can be of any
+type and can be a slice; its values are taken as 0..1. Values outside are
+clamped, and NaN is written as 0. (So a byte image with values 0..255 would come
+out white: give it to L</png_encode>, or divide it by 255.)
+
+The file is written with zlib compression level 1 and without row filters,
+which is fast. Images with smooth gradients, such as photographs, come out
+larger than with the defaults of libpng.
+
+Dies on error, also if the disk is full.
 
 =head2 png_encode
 
     my $png = png_encode($bytes, %opt);
 
 Encode a byte ndarray of dims C<[C, W, H]> (C = 3 or 4, row 0 at the top)
-and return the PNG file contents as a Perl scalar. Nothing is written to
-disk. The input is not modified; slices are accepted.
+and return the PNG file contents as a Perl scalar. The byte values are
+written as they are. Nothing is written to disk. The input is not modified; slices are accepted.
 
 Options:
 
@@ -187,16 +163,20 @@ on an unknown option, or if C<level> is outside 0..9.
 
 =head1 SEE ALSO
 
-L<PDL::IO::Image>, L<PDL::IO::Pic>, L<PDL::Graphics::Cairo>
+L<PDL::IO::Pic> (many formats, through the netpbm programs),
+L<PDL::IO::GD> (PNG, JPEG and GIF, and drawing, through libgd),
+L<PDL::IO::Image> (many formats, through FreeImage)
 
 =head1 AUTHOR
 
-goosh-gh
+goosh_cpan E<lt>goosh@cpan.orgE<gt>
 
-=head1 LICENSE
+=head1 COPYRIGHT AND LICENSE
 
-This library is free software; you can redistribute it and/or modify
-it under the same terms as Perl itself.
+Copyright (c) 2026 by goosh_cpan.
+
+This is free software; you can redistribute it and/or modify it under the same terms as the
+Perl 5 programming language system itself. See the file F<LICENSE>.
 
 =cut
 

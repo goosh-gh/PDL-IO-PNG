@@ -1,0 +1,14 @@
+Changes
+lib/PDL/IO/PNG.pm
+LICENSE
+Makefile.PL
+MANIFEST
+pdl_png.c
+pdl_png.h
+PNG.xs
+README.md
+t/01_basic.t
+t/02_png_encode.t
+t/03_formats.t
+t/04_wpng.t
+tools/compare_png_io_with_gd.pl
