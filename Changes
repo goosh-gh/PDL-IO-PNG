@@ -6,6 +6,7 @@ Revision history for PDL::IO::PNG
       types were taken as 0..1. Integer types other than these two are refused
     - wpng: options depth (16 bits from float), level and filter
     - png_encode: ushort input (16 bits), option filter
+    - help and apropos of the PDL shell find the functions (PDL 2.105 or later)
     - AI_POLICY.md
 
 0.02 (on GitHub only)

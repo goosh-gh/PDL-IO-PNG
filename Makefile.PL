@@ -53,6 +53,12 @@ sub have_libpng {
     return $ok;
 }
 
+# register the functions for help and apropos of the PDL shell (PDL 2.105 or later)
+{
+    package MY;
+    sub postamble { PDL::Core::Dev->can('pdldoc_add') ? PDL::Core::Dev::pdldoc_add() : '' }
+}
+
 WriteMakefile(
     NAME             => 'PDL::IO::PNG',
     AUTHOR           => 'goosh_cpan <goosh@cpan.org>',

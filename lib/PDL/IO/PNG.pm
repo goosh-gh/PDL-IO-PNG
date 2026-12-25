@@ -159,6 +159,10 @@ profile chunks are ignored.
 
 =head2 rpng
 
+=for ref
+
+Read a PNG file as RGB: [3, W, H], float 0..1, byte or ushort.
+
     my $img = rpng($filename);
     my $img = rpng($filename, type => byte);
 
@@ -176,6 +180,10 @@ Dies if the file cannot be opened, is not a PNG file or is damaged.
 
 =head2 rpnga
 
+=for ref
+
+Read a PNG file as RGBA: [4, W, H], float 0..1, byte or ushort.
+
     my $img = rpnga($filename);
     my $img = rpnga($filename, type => byte);
 
@@ -185,6 +193,10 @@ information in the alpha channel, such as transparent drawings where RGB is
 0 throughout.
 
 =head2 wpng
+
+=for ref
+
+Write an image [3, W, H] to a PNG file of 8 or 16 bits.
 
     wpng($img, $filename, %opt);
 
@@ -218,6 +230,10 @@ others; C<all> is the slowest.
 Dies on error, also if the disk is full.
 
 =head2 png_encode
+
+=for ref
+
+Encode a byte or ushort image to PNG in memory.
 
     my $png = png_encode($img, %opt);
 
