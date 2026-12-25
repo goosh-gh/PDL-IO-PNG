@@ -115,17 +115,18 @@ handles JPEG and GIF, and draws. For PNG files the two differ in this:
 | alpha as an ndarray | `rpnga`, `png_encode` | no |
 | PNG in memory | encoding | encoding and decoding |
 
-1000 x 1000 RGB, median of 30, ms (Linux x86_64, 2 cores, perl 5.38, PDL 2.106, libpng 1.6.43,
-libgd 2.3.3), the same two images:
+1000 x 1000 RGB, the same two images, median of 30, ms. Linux: x86_64, 2 cores, perl 5.38,
+libpng 1.6.43, libgd 2.3.3. macOS: Apple Silicon, perl 5.40. PDL 2.106 on both:
 
-| | plot | smooth |
-|---|---|---|
-| read byte: `rpng`, `type => byte` | 1.7 | 25.8 |
-| read byte: PDL::IO::GD `to_pdl` | 7.8 | 25.1 |
-| read float 0..1: `rpng` | 7.2 | 25.6 |
-| read float 0..1: PDL::IO::GD `to_pdl`, then `float` and `* 1/255` | 15.5 | 35.7 |
-| write from byte: `png_encode`, level 1, in memory | 3.6 | 71.3 |
-| write from byte: PDL::IO::GD `write_true_png_ex`, level 1, to a file | 56.7 | 131.0 |
+| | Linux plot | Linux smooth | macOS plot | macOS smooth |
+|---|---|---|---|---|
+| read byte: `rpng`, `type => byte` | 1.7 | 25.8 | 1.6 | 11.6 |
+| read byte: PDL::IO::GD `to_pdl` | 7.8 | 25.1 | 2.7 | 12.6 |
+| read float 0..1: `rpng` | 7.2 | 25.6 | 1.8 | 11.8 |
+| read float 0..1: PDL::IO::GD `to_pdl`, then `float` and `* 1/255` | 15.5 | 35.7 | 3.6 | 13.6 |
+| write from byte, in memory: `png_encode`, level 1 | 3.6 | 71.3 | 3.2 | 31.1 |
+| the same with `filter => 'up'` | 8.1 | 33.3 | 4.3 | 19.8 |
+| write from byte, to a file: PDL::IO::GD `write_true_png_ex`, level 1 | 56.7 | 131.0 | 13.1 | 32.7 |
 
 `tools/compare_png_io_with_gd.pl` makes these measurements and the checks of the first table.
 
