@@ -1,12 +1,16 @@
 Revision history for PDL::IO::PNG
 
-0.03
+0.03  2026-12-26
     - rpng, rpnga: type => byte or ushort
     - wpng: byte is written as it is (0..255), ushort as 16 bits; before, all
       types were taken as 0..1. Integer types other than these two are refused
     - wpng: options depth (16 bits from float), level and filter
     - png_encode: ushort input (16 bits), option filter
     - help and apropos of the PDL shell find the functions (PDL 2.105 or later)
+    - t/pdldoc.t: every public function has a description for pdldoc
+    - Makefile.PL: without libpng it says how to install it and ends with
+      status 0 and no Makefile, so that CPAN testers do not count it as a
+      failure
     - AI_POLICY.md
 
 0.02 (on GitHub only)

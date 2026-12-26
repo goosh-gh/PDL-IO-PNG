@@ -22,7 +22,8 @@ for my $try (map([$_, scalar `pkg-config --cflags $_ 2>$null`, scalar `pkg-confi
 }
 
 if (!defined $png_libs) {
-    die <<'EOT';
+    # no Makefile and status 0, so that CPAN testers do not count it as a failure
+    warn <<'EOT';
 libpng (the library and png.h) was not found. Install it and run Makefile.PL again:
   MacPorts:       sudo port install libpng
   Homebrew:       brew install libpng
@@ -30,6 +31,7 @@ libpng (the library and png.h) was not found. Install it and run Makefile.PL aga
   Fedora:         sudo dnf install libpng-devel
 If it is in an unusual place, add the directory of libpng.pc to PKG_CONFIG_PATH.
 EOT
+    exit 0;
 }
 
 # compile and link a small program

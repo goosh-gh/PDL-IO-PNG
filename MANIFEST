@@ -13,4 +13,5 @@ t/02_png_encode.t
 t/03_formats.t
 t/04_wpng.t
 t/05_types.t
+t/pdldoc.t
 tools/compare_png_io_with_gd.pl
